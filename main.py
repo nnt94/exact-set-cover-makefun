@@ -122,13 +122,6 @@ def solve_case(U, masks):
         return c
 
     ub = greedy(sets, 99)
-    nsets = len(sets)
-    for s in range(30):
-        r = (s * 13 + 7) % nsets
-        v = greedy(sets[r:] + sets[:r], ub)
-        if v < ub:
-            ub = v
-
     lb = packing(full, ub - 1)
     t = (U + maxsz - 1) // maxsz
     if t > lb:
@@ -140,6 +133,16 @@ def solve_case(U, masks):
             if i > lb:
                 lb = i
             break
+    if lb >= ub:
+        return ub
+    nsets = len(sets)
+    for s in range(30):
+        if ub <= lb:
+            break
+        r = (s * 13 + 7) % nsets
+        v = greedy(sets[r:] + sets[:r], ub)
+        if v < ub:
+            ub = v
     if lb >= ub:
         return ub
 
@@ -230,12 +233,26 @@ def solve_case(U, masks):
                 e = b.bit_length() - 1
                 x ^= b
                 scanned += 1
-                cur = [m for m, sz in zip(cover[e], cover_sz[e])
-                       if sz >= min_gain and bc(m & uncovered) >= min_gain]
-                if cands is None or len(cur) < len(cands):
-                    cands = cur
-                    if len(cur) <= 1:
+                if cands is None:
+                    cands = [m for m, sz in zip(cover[e], cover_sz[e])
+                             if sz >= min_gain
+                             and bc(m & uncovered) >= min_gain]
+                    if len(cands) <= 1:
                         break
+                else:
+                    # Only a strictly smaller viable set matters; stop
+                    # counting once this element cannot beat the best.
+                    cur = []
+                    cap = len(cands)
+                    for m, sz in zip(cover[e], cover_sz[e]):
+                        if sz >= min_gain and bc(m & uncovered) >= min_gain:
+                            cur.append(m)
+                            if len(cur) >= cap:
+                                break
+                    if len(cur) < cap:
+                        cands = cur
+                        if len(cur) <= 1:
+                            break
         for m in cands:
             dfs(uncovered & ~m, chosen + 1)
             if need >= best[0] - chosen:
