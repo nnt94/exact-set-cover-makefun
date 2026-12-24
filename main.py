@@ -1,6 +1,7 @@
 import os
-import random
 import sys
+
+BC = int.bit_count
 
 
 def solve_case(U, masks):
@@ -11,25 +12,30 @@ def solve_case(U, masks):
     if union != full:
         return -1
     # Dedupe, drop empty, largest first.
-    sets = sorted({m for m in masks if m}, key=int.bit_count, reverse=True)
+    sets = sorted({m for m in masks if m}, key=BC, reverse=True)
     if sets[0] == full:
         return 1
-    maxsz = sets[0].bit_count()
+    sizes = [BC(m) for m in sets]
+    maxsz = sizes[0]
 
+    # One pass: degree, sets per element, conflict mask per element.
     deg = [0] * U
     by_elem = [[] for _ in range(U)]
-    for m in sets:
+    conflict0 = [0] * U
+    for m, sz in zip(sets, sizes):
         x = m
         while x:
             b = x & -x
             e = b.bit_length() - 1
             deg[e] += 1
-            by_elem[e].append(m)
+            by_elem[e].append((sz, m))
+            conflict0[e] |= m
             x ^= b
     # Drop dominated sets: a subset of another set is never needed, and
     # a dominator must contain the set's rarest element.
     kept = []
-    for m in sets:
+    kept_sizes = []
+    for m, sz in zip(sets, sizes):
         x = m
         rare = -1
         rare_deg = 1 << 30
@@ -40,53 +46,46 @@ def solve_case(U, masks):
                 rare_deg = deg[e]
                 rare = e
             x ^= b
-        ms = m.bit_count()
-        for k in by_elem[rare]:
-            if k.bit_count() > ms and not m & ~k:
+        for ksz, k in by_elem[rare]:
+            if ksz > sz and not m & ~k:
                 break
         else:
             kept.append(m)
+            kept_sizes.append(sz)
     sets = kept
+    sizes = kept_sizes
 
     # Renumber elements by conflict size (how many elements share a set
     # with them), then degree. Low bits are the most constrained
     # elements: the packing bound and the branching choice both take
-    # the lowest uncovered bit first.
-    conflict0 = [0] * U
-    for m in sets:
-        x = m
-        while x:
-            b = x & -x
-            conflict0[b.bit_length() - 1] |= m
-            x ^= b
-    order = sorted(
-        range(U), key=lambda e: (conflict0[e].bit_count(), deg[e])
-    )
-    remap = [0] * U
+    # the lowest uncovered bits first.
+    order = sorted(range(U), key=lambda e: (BC(conflict0[e]), deg[e]))
+    remap_idx = [0] * U
     for new, old in enumerate(order):
-        remap[old] = 1 << new
+        remap_idx[old] = new
     rsets = []
-    for m in sets:
+    cover = [[] for _ in range(U)]
+    cover_sz = [[] for _ in range(U)]
+    conflict = [0] * U
+    for m, sz in zip(sets, sizes):
         nm = 0
+        idxs = []
         x = m
         while x:
             b = x & -x
-            nm |= remap[b.bit_length() - 1]
+            e = remap_idx[b.bit_length() - 1]
+            idxs.append(e)
+            nm |= 1 << e
             x ^= b
         rsets.append(nm)
+        for e in idxs:
+            cover[e].append(nm)
+            cover_sz[e].append(sz)
+            conflict[e] |= nm
     sets = rsets
-
-    cover = [[] for _ in range(U)]
-    conflict = [0] * U
-    for m in sets:
-        x = m
-        while x:
-            b = x & -x
-            e = b.bit_length() - 1
-            cover[e].append(m)
-            conflict[e] |= m
-            x ^= b
     cover = [tuple(c) for c in cover]
+    cover_sz = [tuple(c) for c in cover_sz]
+    deg2 = [len(c) for c in cover]
 
     def packing(uncovered, limit):
         # Greedy maximal set of elements no two of which share a subset:
@@ -101,29 +100,32 @@ def solve_case(U, masks):
             avail &= ~conflict[b.bit_length() - 1]
         return cnt
 
-    # Greedy upper bound, plus shuffled-order restarts (ties in the
-    # greedy choice break differently each restart).
-    def greedy(pool):
+    # Greedy upper bound. Restarts rotate the pool order so greedy ties
+    # break differently; a restart stops as soon as it cannot beat ub.
+    def greedy(pool, limit):
         unc = full
         c = 0
+        pc = U
         while unc:
+            if c + (pc + maxsz - 1) // maxsz >= limit:
+                return limit
             best = 0
             bg = -1
             for m in pool:
-                g = (m & unc).bit_count()
+                g = BC(m & unc)
                 if g > bg:
                     bg = g
                     best = m
             unc &= ~best
+            pc -= bg
             c += 1
         return c
 
-    ub = greedy(sets)
-    rng = random.Random(1234567)
-    pool = list(sets)
-    for _ in range(10):
-        rng.shuffle(pool)
-        v = greedy(pool)
+    ub = greedy(sets, 99)
+    nsets = len(sets)
+    for s in range(30):
+        r = (s * 13 + 7) % nsets
+        v = greedy(sets[r:] + sets[:r], ub)
         if v < ub:
             ub = v
 
@@ -132,8 +134,8 @@ def solve_case(U, masks):
     if t > lb:
         lb = t
     acc = 0
-    for i, m in enumerate(sets, 1):
-        acc += m.bit_count()
+    for i, sz in enumerate(sizes, 1):
+        acc += sz
         if acc >= U:
             if i > lb:
                 lb = i
@@ -144,8 +146,9 @@ def solve_case(U, masks):
     best = [ub]
     memo = {}
 
-    def dfs(uncovered, chosen, cover=cover, conflict=conflict,
-            memo=memo, best=best, maxsz=maxsz):
+    def dfs(uncovered, chosen, cover=cover, cover_sz=cover_sz,
+            conflict=conflict, deg2=deg2, memo=memo, best=best,
+            maxsz=maxsz, bc=BC):
         if not uncovered:
             if chosen < best[0]:
                 best[0] = chosen
@@ -153,7 +156,7 @@ def solve_case(U, masks):
         seen = memo.get(uncovered, 99)
         if seen <= chosen:
             return
-        pc = uncovered.bit_count()
+        pc = bc(uncovered)
         need = (pc + maxsz - 1) // maxsz
         d = best[0] - 1 - chosen  # sets usable while still beating best
         if need > d:
@@ -186,24 +189,39 @@ def solve_case(U, masks):
                 return
             min_gain = pc - maxsz
             for m in cover[e]:
-                if (m & uncovered).bit_count() >= min_gain:
+                if bc(m & uncovered) >= min_gain:
                     child = uncovered & ~m
                     if not child:
                         best[0] = chosen + 1
                         return
                     e2 = (child & -child).bit_length() - 1
-                    cpc = child.bit_count()
+                    cpc = bc(child)
                     for m2 in cover[e2]:
-                        if (m2 & child).bit_count() == cpc:
+                        if bc(m2 & child) == cpc:
                             best[0] = chosen + 2
                             return
             return
         # Each pick must add enough new elements or the rest cannot
-        # finish within d sets.
+        # finish within d sets. Branch on the most constrained of the
+        # first three uncovered elements (fewest viable sets).
         min_gain = pc - (d - 1) * maxsz
-        if chosen <= 2:
-            # Near the root, branch on the most constrained of the
-            # first few uncovered elements (fewest viable sets).
+        if min_gain <= 1:
+            # Every set containing the branch element is viable; pick
+            # the lowest-degree of the first three uncovered elements.
+            x = uncovered
+            scanned = 0
+            e = -1
+            bd = 1 << 30
+            while x and scanned < 3:
+                b = x & -x
+                ee = b.bit_length() - 1
+                x ^= b
+                scanned += 1
+                if deg2[ee] < bd:
+                    bd = deg2[ee]
+                    e = ee
+            cands = cover[e]
+        else:
             cands = None
             x = uncovered
             scanned = 0
@@ -212,16 +230,12 @@ def solve_case(U, masks):
                 e = b.bit_length() - 1
                 x ^= b
                 scanned += 1
-                cur = [m for m in cover[e]
-                       if (m & uncovered).bit_count() >= min_gain]
+                cur = [m for m, sz in zip(cover[e], cover_sz[e])
+                       if sz >= min_gain and bc(m & uncovered) >= min_gain]
                 if cands is None or len(cur) < len(cands):
                     cands = cur
                     if len(cur) <= 1:
                         break
-        else:
-            e = (uncovered & -uncovered).bit_length() - 1
-            cands = [m for m in cover[e]
-                     if (m & uncovered).bit_count() >= min_gain]
         for m in cands:
             dfs(uncovered & ~m, chosen + 1)
             if need >= best[0] - chosen:
@@ -232,21 +246,24 @@ def solve_case(U, masks):
 
 
 def solve(data):
-    it = iter(map(int, data.split()))
-    try:
-        T = next(it)
-    except StopIteration:
+    nums = list(map(int, data.split()))
+    if not nums:
         return ""
+    T = nums[0]
+    i = 1
     out = []
     for _ in range(T):
-        U = next(it)
-        M = next(it)
+        U = nums[i]
+        M = nums[i + 1]
+        i += 2
         masks = []
         for _ in range(M):
-            k = next(it)
+            k = nums[i]
+            i += 1
             m = 0
             for _ in range(k):
-                m |= 1 << next(it)
+                m |= 1 << nums[i]
+                i += 1
             masks.append(m)
         out.append(str(solve_case(U, masks)))
     return "\n".join(out) + "\n"
